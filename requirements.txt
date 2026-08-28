@@ -1,0 +1,17 @@
+pymupdf
+sentence-transformers
+rank-bm25
+networkx
+pyvis
+pydantic
+gradio
+scikit-learn
+google-genai
+plotly
+pinecone
+langchain
+langchain-core
+pandas
+numpy
+torch
+python-dotenv
