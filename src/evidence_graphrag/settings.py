@@ -73,6 +73,22 @@ def _get_secret(name: str) -> str:
 
 
 # ============================================================
+# Runtime mode
+# ============================================================
+
+IS_CI = os.getenv("CI", "").lower() == "true"
+
+OFFLINE_MODE = os.getenv(
+    "EVIDENCE_GRAPHRAG_OFFLINE",
+    ""
+).lower() in {
+    "1",
+    "true",
+    "yes",
+}
+
+
+# ============================================================
 # Gemini
 # ============================================================
 
@@ -85,7 +101,13 @@ gemini_client = genai.Client(
             attempts=3,
             initial_delay=2,
             max_delay=8,
-            http_status_codes=[429, 500, 502, 503, 504],
+            http_status_codes=[
+                429,
+                500,
+                502,
+                503,
+                504,
+            ],
         )
     ),
 )
@@ -103,13 +125,13 @@ print("Model:", GRAPH_MODEL)
 
 def _resolve_base_dir() -> Path:
     """
-    Resolve a writable project directory.
+    Resolve a portable writable base directory.
 
     Priority:
-    1. EVIDENCE_GRAPHRAG_BASE_DIR environment variable
+    1. EVIDENCE_GRAPHRAG_BASE_DIR
     2. Current working directory
 
-    This makes the project portable across:
+    Works across:
     - Windows
     - Docker
     - GitHub Actions
@@ -117,10 +139,14 @@ def _resolve_base_dir() -> Path:
     - Google Colab
     """
 
-    configured_dir = os.getenv("EVIDENCE_GRAPHRAG_BASE_DIR")
+    configured_dir = os.getenv(
+        "EVIDENCE_GRAPHRAG_BASE_DIR"
+    )
 
     if configured_dir:
-        return Path(configured_dir).expanduser().resolve()
+        return Path(
+            configured_dir
+        ).expanduser().resolve()
 
     return Path.cwd().resolve()
 
@@ -139,14 +165,21 @@ for folder in [
     OUTPUT_DIR,
     GRAPH_DIR,
 ]:
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
 
 # ============================================================
-# Runtime device
+# Device
 # ============================================================
 
-device = "cuda" if torch.cuda.is_available() else "cpu"
+device = (
+    "cuda"
+    if torch.cuda.is_available()
+    else "cpu"
+)
 
 print("Project folder:", BASE_DIR)
 print("Embedding device:", device)
@@ -158,15 +191,25 @@ print("Embedding device:", device)
 
 papers_metadata: list[dict] = []
 research_chunks: list[dict] = []
-reference_start_pages: dict[str, int | None] = {}
 
-chunk_embeddings = np.empty((0, 0), dtype=np.float32)
+reference_start_pages: dict[
+    str,
+    int | None
+] = {}
+
+chunk_embeddings = np.empty(
+    (0, 0),
+    dtype=np.float32,
+)
+
 bm25_index = None
+
 
 all_paper_graphs: list[dict] = []
 graph_extraction_failures: list[dict] = []
 
 research_graph = nx.MultiDiGraph()
+
 
 graph_node_ids: list[str] = []
 graph_node_texts: list[str] = []
@@ -176,6 +219,7 @@ graph_node_embeddings = np.empty(
     dtype=np.float32,
 )
 
+
 entity_graph_node_ids: list[str] = []
 
 entity_graph_node_embeddings = np.empty(
@@ -183,8 +227,14 @@ entity_graph_node_embeddings = np.empty(
     dtype=np.float32,
 )
 
+
 fast_paper_ids: list[str] = []
-fast_paper_position: dict[str, int] = {}
+
+fast_paper_position: dict[
+    str,
+    int
+] = {}
+
 
 entity_direct_paper_matrix = np.empty(
     (0, 0),
@@ -196,13 +246,17 @@ entity_neighbour_paper_matrix = np.empty(
     dtype=np.float32,
 )
 
+
 INDEX_READY = False
 
 ACTIVE_RETRIEVER_NAME = "Not indexed"
+
 CURRENT_COLLECTION_NAME = "None"
+
 LAST_INDEXING_SECONDS = 0.0
 
 LIVE_QUERY_HISTORY: list[dict] = []
+
 
 print("Runtime state initialised.")
 
@@ -212,7 +266,8 @@ print("Runtime state initialised.")
 # ============================================================
 
 EMBEDDING_MODEL_NAME = (
-    "sentence-transformers/all-MiniLM-L6-v2"
+    "sentence-transformers/"
+    "all-MiniLM-L6-v2"
 )
 
 embedding_model = SentenceTransformer(
@@ -227,69 +282,91 @@ print(
 
 
 # ============================================================
-# Pinecone
+# Pinecone configuration
 # ============================================================
 
 PINECONE_API_KEY = _get_secret(
     "PINECONE_API_KEY"
 )
 
-pc = Pinecone(
-    api_key=PINECONE_API_KEY
+PINECONE_INDEX_NAME = (
+    "evidence-graphrag"
 )
 
-PINECONE_INDEX_NAME = "evidence-graphrag"
 PINECONE_DIMENSION = 384
+
 PINECONE_METRIC = "cosine"
 
-print("Pinecone client initialized.")
+
+pc = None
+pinecone_index = None
 
 
 # ============================================================
-# Create Pinecone index if necessary
+# Pinecone initialization
 # ============================================================
 
-if not pc.has_index(PINECONE_INDEX_NAME):
+if IS_CI or OFFLINE_MODE:
 
-    print("Creating Pinecone index...")
-
-    pc.create_index(
-        name=PINECONE_INDEX_NAME,
-        vector_type="dense",
-        dimension=PINECONE_DIMENSION,
-        metric=PINECONE_METRIC,
-        spec=ServerlessSpec(
-            cloud="aws",
-            region="us-east-1",
-        ),
-        deletion_protection="disabled",
-        tags={
-            "project": "evidence-verified-graphrag",
-            "environment": "development",
-        },
+    print(
+        "CI/offline mode detected. "
+        "Skipping Pinecone network initialization."
     )
 
-    while not pc.describe_index(
+else:
+
+    pc = Pinecone(
+        api_key=PINECONE_API_KEY
+    )
+
+    print(
+        "Pinecone client initialized."
+    )
+
+    if not pc.has_index(
         PINECONE_INDEX_NAME
-    ).status["ready"]:
-        time.sleep(1)
+    ):
 
+        print(
+            "Creating Pinecone index..."
+        )
 
-print("Pinecone index ready.")
+        pc.create_index(
+            name=PINECONE_INDEX_NAME,
+            vector_type="dense",
+            dimension=PINECONE_DIMENSION,
+            metric=PINECONE_METRIC,
+            spec=ServerlessSpec(
+                cloud="aws",
+                region="us-east-1",
+            ),
+            deletion_protection="disabled",
+            tags={
+                "project":
+                    "evidence-verified-graphrag",
+                "environment":
+                    "development",
+            },
+        )
 
+        while not pc.describe_index(
+            PINECONE_INDEX_NAME
+        ).status["ready"]:
 
-# ============================================================
-# Connect to Pinecone index
-# ============================================================
+            time.sleep(1)
 
-pinecone_index = pc.Index(
-    PINECONE_INDEX_NAME
-)
+    print(
+        "Pinecone index ready."
+    )
 
-print(
-    "Connected to:",
-    PINECONE_INDEX_NAME,
-)
+    pinecone_index = pc.Index(
+        PINECONE_INDEX_NAME
+    )
+
+    print(
+        "Connected to:",
+        PINECONE_INDEX_NAME,
+    )
 
 
 # ============================================================
@@ -300,9 +377,9 @@ def pinecone_namespace(
     collection_name: str
 ) -> str:
     """
-    Build a short deterministic namespace.
+    Build a short deterministic Pinecone namespace.
 
-    A SHA1 suffix prevents collisions when two
+    A SHA1 suffix reduces collisions when long
     collection names share the same prefix.
     """
 
@@ -327,8 +404,8 @@ def pinecone_namespace(
     )
 
     return (
-        f"{prefix}-{digest}"[:60]
-    )
+        f"{prefix}-{digest}"
+    )[:60]
 
 
 # ============================================================
@@ -342,7 +419,14 @@ def upsert_chunks_to_pinecone(
     batch_size: int = 100,
 ) -> int:
 
-    if len(chunks) != len(embeddings):
+    if pinecone_index is None:
+        raise RuntimeError(
+            "Pinecone is unavailable in CI/offline mode."
+        )
+
+    if len(chunks) != len(
+        embeddings
+    ):
         raise ValueError(
             "Chunk count and embedding count "
             "do not match."
@@ -354,34 +438,52 @@ def upsert_chunks_to_pinecone(
         chunk,
         embedding,
     ) in enumerate(
-        zip(chunks, embeddings)
+        zip(
+            chunks,
+            embeddings,
+        )
     ):
 
-        vector_id = chunk["chunk_id"]
+        vector_id = chunk[
+            "chunk_id"
+        ]
 
         metadata = {
             "chunk_index": index,
-            "paper_id": chunk["paper_id"],
-            "filename": chunk.get(
-                "filename",
-                "",
-            ),
-            "title": chunk.get(
-                "title",
-                "",
-            ),
-            "page_number": int(
-                chunk["page_number"]
-            ),
-            "chunk_id": chunk["chunk_id"],
-            "text": chunk["text"],
+            "paper_id":
+                chunk["paper_id"],
+            "filename":
+                chunk.get(
+                    "filename",
+                    "",
+                ),
+            "title":
+                chunk.get(
+                    "title",
+                    "",
+                ),
+            "page_number":
+                int(
+                    chunk[
+                        "page_number"
+                    ]
+                ),
+            "chunk_id":
+                chunk[
+                    "chunk_id"
+                ],
+            "text":
+                chunk["text"],
         }
 
         vectors.append(
             {
-                "id": vector_id,
-                "values": embedding.tolist(),
-                "metadata": metadata,
+                "id":
+                    vector_id,
+                "values":
+                    embedding.tolist(),
+                "metadata":
+                    metadata,
             }
         )
 
@@ -394,7 +496,8 @@ def upsert_chunks_to_pinecone(
     ):
 
         batch = vectors[
-            start:start + batch_size
+            start:
+            start + batch_size
         ]
 
         pinecone_index.upsert(
@@ -402,7 +505,9 @@ def upsert_chunks_to_pinecone(
             namespace=namespace,
         )
 
-        uploaded += len(batch)
+        uploaded += len(
+            batch
+        )
 
     return uploaded
 
@@ -417,19 +522,29 @@ def pinecone_dense_search(
     top_k: int = 60,
 ) -> list[dict]:
 
-    query_embedding = embedding_model.encode(
-        [query],
-        convert_to_numpy=True,
-        normalize_embeddings=True,
-        show_progress_bar=False,
-    )[0]
+    if pinecone_index is None:
+        raise RuntimeError(
+            "Pinecone is unavailable in CI/offline mode."
+        )
 
-    response = pinecone_index.query(
-        namespace=namespace,
-        vector=query_embedding.tolist(),
-        top_k=top_k,
-        include_metadata=True,
-        include_values=False,
+    query_embedding = (
+        embedding_model.encode(
+            [query],
+            convert_to_numpy=True,
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )[0]
+    )
+
+    response = (
+        pinecone_index.query(
+            namespace=namespace,
+            vector=
+                query_embedding.tolist(),
+            top_k=top_k,
+            include_metadata=True,
+            include_values=False,
+        )
     )
 
     results = []
@@ -446,17 +561,26 @@ def pinecone_dense_search(
 
         results.append(
             {
-                "id": match.id,
-                "score": float(
-                    match.score
-                ),
-                "rank": rank,
-                "chunk_index": int(
-                    metadata[
-                        "chunk_index"
-                    ]
-                ),
-                "metadata": metadata,
+                "id":
+                    match.id,
+
+                "score":
+                    float(
+                        match.score
+                    ),
+
+                "rank":
+                    rank,
+
+                "chunk_index":
+                    int(
+                        metadata[
+                            "chunk_index"
+                        ]
+                    ),
+
+                "metadata":
+                    metadata,
             }
         )
 
