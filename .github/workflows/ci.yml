@@ -10,6 +10,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
+  env:
+    GEMINI_API_KEY: dummy-test-key
+    PINECONE_API_KEY: dummy-test-key
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
